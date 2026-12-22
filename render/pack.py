@@ -19,7 +19,8 @@ def main():
         im = Image.open(f).convert("RGB").resize(size, Image.LANCZOS); im.putalpha(mask); pictures.append(im)
     marks = [round(t * 1000) for t, _ in beats()] + [round(sum(beats()[-1]) * 1000)]
     assert len(marks) == len(files) + 1, "frames missing"
-    pictures[0].save(out, save_all=True, append_images=pictures[1:], duration=[b - a for a, b in zip(marks, marks[1:])], loop=0, quality=quality, alpha_quality=80, method=4)
+    pictures[0].save(out, save_all=True, append_images=pictures[1:], duration=[b - a for a, b in zip(marks, marks[1:])], loop=0, quality=quality, alpha_quality=80, method=4,
+                     kmin=0, kmax=1)  # every frame whole: reusing the one before leaves boxes in a sky that changes slowly
     pictures[0].save(str(out).replace(".webp", "-still.webp"), quality=86, method=6)
     print(out, len(files), "frames", round(Path(out).stat().st_size / 2 ** 20, 2), "MB")
 
