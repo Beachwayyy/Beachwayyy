@@ -1,0 +1,58 @@
+<!doctype html><meta charset="utf-8"><body><script>
+let gl, scene, post, tex = {}, W, H, nameTex, cfg
+const V = `#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`
+function program(src) {
+  const p = gl.createProgram()
+  for (const [t, s] of [[gl.VERTEX_SHADER, V], [gl.FRAGMENT_SHADER, src]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h) }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p)); return p
+}
+function target(w, h) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, w, h)
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return { t, f, w, h }
+}
+const U = (p, n) => gl.getUniformLocation(p, n)
+async function start(c, sceneSrc, postSrc, sdf64, page) {
+  cfg = c; W = c.w; H = c.h
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; document.body.append(cv)
+  gl = cv.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false, powerPreference: 'high-performance' })
+  gl.getExtension('EXT_color_buffer_float'); gl.getExtension('EXT_float_blend'); gl.getExtension('OES_texture_float_linear')
+  scene = program(sceneSrc); post = program(postSrc)
+  tex.sum = target(W, H); tex.avg = target(W, H); tex.glow = target(W >> 1, H >> 1)
+  tex.mips = [2, 4, 8, 16].map(d => [target(Math.ceil(W / d), Math.ceil(H / d)), target(Math.ceil(W / d), Math.ceil(H / d))])
+  const raw = new Float32Array(Uint8Array.from(atob(sdf64), x => x.charCodeAt(0)).buffer)
+  nameTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, nameTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, c.sdf[0], c.sdf[1], 0, gl.RED, gl.FLOAT, raw)
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
+  tex.face = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex.face)
+  if (page) { const im = new Image(); im.src = page; await im.decode(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, im); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE) }
+  gl.bindVertexArray(gl.createVertexArray())
+  const i = gl.getExtension('WEBGL_debug_renderer_info'); return gl.getParameter(i ? i.UNMASKED_RENDERER_WEBGL : gl.RENDERER)
+}
+function pass(step, src, dst, o = {}) {
+  gl.useProgram(post); gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.f : null); const w = dst ? dst.w : W, h = dst ? dst.h : H; gl.viewport(0, 0, w, h)
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.t); gl.uniform1i(U(post, 'a'), 0)
+  if (o.b) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, o.b.t) } gl.uniform1i(U(post, 'b'), 1)
+  gl.uniform2f(U(post, 'size'), w, h); gl.uniform2f(U(post, 'dir'), ...(o.dir || [0, 0])); gl.uniform1i(U(post, 'step_'), step); gl.uniform1f(U(post, 'weight'), o.weight ?? 1)
+  if (o.add) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE) } gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.BLEND)
+}
+const radical = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b) } return r }
+async function frame(time, samples, shutter) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tex.sum.f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT)
+  for (let i = 0; i < samples; i++) {
+    gl.useProgram(scene); gl.bindFramebuffer(gl.FRAMEBUFFER, tex.sum.f); gl.viewport(0, 0, W, H); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE)
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, nameTex); gl.uniform1i(U(scene, 'name'), 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.face); gl.uniform1i(U(scene, 'face'), 1)
+    gl.uniform2f(U(scene, 'size'), W, H); gl.uniform2f(U(scene, 'jitter'), radical(i + 1, 2) - .5, radical(i + 1, 3) - .5)
+    gl.uniform1f(U(scene, 'time'), (time + shutter * radical(i + 1, 5)) % cfg.loop); gl.uniform1f(U(scene, 'seed'), i * 3.17 % 97)
+    for (const k of ['nameBox', 'lens', 'star', 'panel']) gl.uniform4f(U(scene, k), ...cfg[k]); gl.uniform2f(U(scene, 'deep'), ...cfg.deep)
+    // Tiles, so no single draw holds the card for long
+    gl.enable(gl.SCISSOR_TEST); for (let y = 0; y < H; y += 180) for (let x = 0; x < W; x += 432) { gl.scissor(x, y, 432, 180); gl.drawArrays(gl.TRIANGLES, 0, 3) } gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND)
+    if (i % 4 == 3) { gl.finish(); await new Promise(r => setTimeout(r, 0)) }
+  }
+  pass(0, tex.sum, tex.avg, { weight: 1 / samples })
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tex.glow.f); gl.clear(gl.COLOR_BUFFER_BIT); let from = tex.avg
+  const share = [.030, .030, .034, .040]
+  tex.mips.forEach(([p, q], i) => { pass(1, from, p, { dir: [1 / p.w, 0] }); pass(1, p, q, { dir: [0, 1 / p.h] }); pass(2, q, tex.glow, { weight: share[i], add: true }); from = q })
+  pass(3, tex.avg, null, { b: tex.glow }); gl.finish()
+  const blob = await new Promise(r => gl.canvas.toBlob(r, 'image/png')), buf = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < buf.length; i += 32768) s += String.fromCharCode(...buf.subarray(i, i + 32768)); return btoa(s)
+}
+</script>
